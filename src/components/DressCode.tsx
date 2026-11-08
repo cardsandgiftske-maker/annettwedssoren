@@ -27,7 +27,7 @@ export default function DressCode() {
           </div>
 
           <div className="inline-block px-6 py-2 bg-[#14532D]/10 border border-[#14532D]/30 rounded-full text-[#14532D] text-xs font-sans font-extrabold uppercase tracking-widest shadow-xs">
-            Theme: Green &amp; Beige
+            Theme: Green, Beige &amp; Maroon
           </div>
 
           <p className="text-stone-700 text-base md:text-lg font-serif italic leading-relaxed max-w-xl mx-auto">
