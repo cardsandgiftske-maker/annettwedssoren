@@ -1,560 +1,667 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import {
-  Mail,
-  CheckCircle2,
-  AlertCircle,
-  Sparkles,
-  User,
-  Phone,
-  Check,
-  Heart,
-  MessageSquare,
-  KeyRound,
-  Copy,
-  ShieldCheck,
-  Baby,
-  Calendar,
-  Clock,
-  MapPin,
-  Download,
-} from 'lucide-react';
-import { RsvpGuest } from '../types';
-import { saveRsvp, isFirebaseConfigured } from '../lib/firebase';
-import Crest from './Crest';
 import { QRCodeSVG } from 'qrcode.react';
 import { toPng } from 'html-to-image';
+import { 
+  Shield, 
+  Key, 
+  Lock, 
+  Unlock, 
+  Search, 
+  Trash2, 
+  RefreshCw, 
+  X, 
+  Eye, 
+  EyeOff, 
+  Users, 
+  CheckCircle, 
+  FileSpreadsheet, 
+  LogOut,
+  AlertCircle,
+  Plus,
+  Download
+} from 'lucide-react';
+import { RsvpGuest } from '../types';
+import CheckInScanner from './CheckInScanner';
+import { 
+  adminLogin, 
+  getAdminRsvps, 
+  updateAdminRsvpStatus, 
+  deleteAdminRsvp, 
+  isFirebaseConfigured 
+} from '../lib/firebase';
 
-// Temporary maintenance notice for the current Firestore quota incident.
-const RSVP_TEMPORARILY_UNAVAILABLE = true;
+interface AdminPanelProps {
+  openSignal?: number;
+}
 
-export default function RsvpForm() {
-  const [fullName, setFullName] = useState('');
-  const [phoneNumber, setPhoneNumber] = useState('');
-  const [willAttend, setWillAttend] = useState<'yes' | 'no'>('yes');
-  const [notes, setNotes] = useState('');
+export default function AdminPanel({ openSignal = 0 }: AdminPanelProps) {
+  const [isOpen, setIsOpen] = useState(false);
 
-  const [loading, setLoading] = useState(false);
-  const [submittedGuest, setSubmittedGuest] = useState<RsvpGuest | null>(null);
-  const [wasRecovered, setWasRecovered] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
-  const [codeCopied, setCodeCopied] = useState(false);
-  const [downloadingCard, setDownloadingCard] = useState(false);
-  const [downloadError, setDownloadError] = useState('');
-  const passCardRef = useRef<HTMLDivElement>(null);
-
-  // Floating button state
-  const [showFloatingBtn, setShowFloatingBtn] = useState(true);
-
+  // Open the admin modal directly when requested from the top navigation.
   useEffect(() => {
-    // Do not restore a cached QR pass after a refresh. The server must revalidate
-    // the guest's exact name and phone and issue a current QR token.
-    const handleScroll = () => {
-      const rsvpSection = document.getElementById('rsvp-section');
-      if (rsvpSection) {
-        const rect = rsvpSection.getBoundingClientRect();
-        if (rect.top < window.innerHeight && rect.bottom > 0) {
-          setShowFloatingBtn(false);
-        } else {
-          setShowFloatingBtn(true);
-        }
-      }
-    };
+    if (openSignal > 0) setIsOpen(true);
+  }, [openSignal]);
+  const [guests, setGuests] = useState<RsvpGuest[]>([]);
+  const [isLoadingData, setIsLoadingData] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [attendanceFilter, setAttendanceFilter] = useState<'all' | 'yes' | 'no'>('all');
+  const [newGuestName, setNewGuestName] = useState('');
+  const [newGuestPhone, setNewGuestPhone] = useState('');
+  const [newGuestNotes, setNewGuestNotes] = useState('');
+  const [isAddingGuest, setIsAddingGuest] = useState(false);
+  const [addGuestError, setAddGuestError] = useState('');
+  const [generatedGuest, setGeneratedGuest] = useState<RsvpGuest | null>(null);
+  const ecardRef = useRef<HTMLDivElement>(null);
 
-    window.addEventListener('scroll', handleScroll);
-    return () => window.removeEventListener('scroll', handleScroll);
-  }, []);
+  // Authentication barrier state
+  const [passcode, setPasscode] = useState('');
+  const [showPasscode, setShowPasscode] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [adminToken, setAdminToken] = useState<string>(() => {
+    return sessionStorage.getItem('wedding_admin_token') || '';
+  });
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    return !!sessionStorage.getItem('wedding_admin_authenticated');
+  });
 
-  const generateInvitationCode = () => {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = 'AS-26-';
-    for (let i = 0; i < 4; i++) {
-      code += chars.charAt(Math.floor(Math.random() * chars.length));
-    }
-    return code;
-  };
-
-  const handleCopyCode = (code: string) => {
-    navigator.clipboard.writeText(code);
-    setCodeCopied(true);
-    setTimeout(() => setCodeCopied(false), 2500);
-  };
-
-  const handleDownloadPass = async () => {
-    if (!passCardRef.current || downloadingCard) return;
-    setDownloadingCard(true);
-    setDownloadError('');
+  // Fetch RSVPs when authenticated
+  const loadRsvps = useCallback(async (token?: string) => {
+    const activeToken = token || adminToken;
+    setIsLoadingData(true);
     try {
-      const dataUrl = await toPng(passCardRef.current, {
-        cacheBust: true,
-        pixelRatio: 2,
-        backgroundColor: '#ffffff',
-      });
-      const link = document.createElement('a');
-      const safeName = (submittedGuest?.fullName || 'guest').trim().replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '');
-      link.download = `Annett-Soren-Entrance-Pass-${safeName || 'guest'}.png`;
-      link.href = dataUrl;
-      link.click();
-    } catch (error) {
-      console.error('Unable to download entrance pass:', error);
-      setDownloadError('Could not download the pass. Please try again or take a screenshot.');
-    } finally {
-      setDownloadingCard(false);
-    }
-  };
-
-  const handleRsvpSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setErrorMessage('');
-
-    if (!fullName.trim()) {
-      setErrorMessage('Please enter your full name.');
-      return;
-    }
-    if (!phoneNumber.trim()) {
-      setErrorMessage('Please enter your phone number.');
-      return;
-    }
-
-    // Do not block from localStorage: the server must check whether this is a genuine
-    // duplicate or the original guest recovering an e-card after refresh/device change.
-    setLoading(true);
-
-    try {
-      const cleanNotes = notes.trim();
-      const newGuest: RsvpGuest = {
-        id: 'rsvp-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
-        fullName: fullName.trim(),
-        phoneNumber: phoneNumber.trim(),
-        willAttend,
-        adultsCount: willAttend === 'yes' ? 1 : 0,
-        childrenCount: 0,
-        submittedAt: new Date().toISOString(),
-        eCardCode: generateInvitationCode(),
-        ...(cleanNotes ? { notes: cleanNotes } : {}),
-      };
-
-      // Save to secure backend database
-      const response = await saveRsvp(newGuest);
-      const finalGuest = response?.rsvp || newGuest;
-
-      setWasRecovered(Boolean(response?.recovered));
-      setSubmittedGuest(finalGuest);
-
-      setLoading(false);
-
-      // Reset form fields
-      setFullName('');
-      setPhoneNumber('');
-      setWillAttend('yes');
-      setNotes('');
+      const data = await getAdminRsvps(activeToken);
+      setGuests(data);
     } catch (err: any) {
-      console.error('RSVP submission failure:', err);
-      setErrorMessage(
-        err instanceof Error && err.message
-          ? err.message
-          : 'Unable to submit your RSVP at this time. Please check your network connection and try again.'
-      );
-      setLoading(false);
+      console.error('Failed to load RSVPs:', err);
+    } finally {
+      setIsLoadingData(false);
+    }
+  }, [adminToken]);
+
+  // Load data automatically when opened and authenticated
+  useEffect(() => {
+    if (isOpen && isAuthenticated) {
+      loadRsvps();
+    }
+  }, [isOpen, isAuthenticated, loadRsvps]);
+
+  // Handle Passcode Submission to Unlock Portal
+  const handleUnlock = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!passcode.trim()) {
+      setAuthError('Please enter the couple admin passcode.');
+      return;
+    }
+
+    setIsVerifying(true);
+    setAuthError('');
+
+    try {
+      const res = await adminLogin(passcode);
+      if (res.success && res.token) {
+        setAdminToken(res.token);
+        setIsAuthenticated(true);
+        sessionStorage.setItem('wedding_admin_authenticated', 'true');
+        sessionStorage.setItem('wedding_admin_token', res.token);
+        setPasscode('');
+        loadRsvps(res.token);
+      } else {
+        setAuthError('Incorrect passcode. Please try again.');
+      }
+    } catch (err: any) {
+      setAuthError(err?.message || 'Incorrect passcode. Access denied.');
+    } finally {
+      setIsVerifying(false);
     }
   };
 
-  const scrollToRsvp = () => {
-    const element = document.getElementById('rsvp-section');
-    if (element) {
-      element.scrollIntoView({ behavior: 'smooth' });
+  // Lock portal / log out
+  const handleLockPortal = () => {
+    setIsAuthenticated(false);
+    setAdminToken('');
+    setPasscode('');
+    setAuthError('');
+    sessionStorage.removeItem('wedding_admin_authenticated');
+    sessionStorage.removeItem('wedding_admin_token');
+  };
+
+  const handleAddGuest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddGuestError('');
+    if (!newGuestName.trim() || !newGuestPhone.trim()) { setAddGuestError('Enter the guest name and phone number.'); return; }
+    setIsAddingGuest(true);
+    try {
+      const response = await fetch('/api/admin/rsvps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ fullName: newGuestName.trim(), phoneNumber: newGuestPhone.trim(), willAttend: 'yes', notes: newGuestNotes.trim() }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || 'Could not add guest.');
+      setGuests((prev) => [data.rsvp, ...prev]);
+      setGeneratedGuest(data.rsvp);
+      setNewGuestName(''); setNewGuestPhone(''); setNewGuestNotes('');
+    } catch (error: any) { setAddGuestError(error?.message || 'Could not add guest.'); }
+    finally { setIsAddingGuest(false); }
+  };
+
+  const handleDownloadEcard = async () => {
+    if (!ecardRef.current || !generatedGuest) return;
+    const png = await toPng(ecardRef.current, { cacheBust: true, pixelRatio: 2, backgroundColor: '#ffffff' });
+    const link = document.createElement('a');
+    link.download = `Annett-Soren-Ecard-${generatedGuest.fullName.replace(/[^a-z0-9]+/gi, '-')}.png`;
+    link.href = png; link.click();
+  };
+
+  const handleDelete = async (id: string) => {
+    if (window.confirm('Are you sure you want to delete this RSVP entry?')) {
+      try {
+        await deleteAdminRsvp(adminToken, id);
+        setGuests((prev) => prev.filter((g) => g.id !== id));
+      } catch (err) {
+        console.error('Failed to delete RSVP:', err);
+      }
     }
   };
+
+  const handleToggleAttendance = async (id: string) => {
+    const guest = guests.find((g) => g.id === id);
+    if (!guest) return;
+
+    const nextAttend = guest.willAttend === 'yes' ? 'no' : 'yes';
+    const nextAdults = nextAttend === 'yes' ? (guest.adultsCount || 1) : 0;
+
+    try {
+      await updateAdminRsvpStatus(adminToken, id, nextAttend, nextAdults, 0);
+      setGuests((prev) =>
+        prev.map((g) => (g.id === id ? { ...g, willAttend: nextAttend, adultsCount: nextAdults } : g))
+      );
+    } catch (err) {
+      console.error('Failed to update attendance:', err);
+    }
+  };
+
+  const handleExportCSV = () => {
+    if (guests.length === 0) return;
+
+    const headers = ['ID', 'Full Name', 'Phone Number', 'Will Attend', 'Song Request', 'Digital Code', 'Notes', 'Submitted At'];
+    const rows = guests.map((g) => [
+      g.id,
+      `"${g.fullName.replace(/"/g, '""')}"`,
+      `"${g.phoneNumber}"`,
+      g.willAttend === 'yes' ? 'YES' : 'NO',
+      `"${(g.songRequest || '').replace(/"/g, '""')}"`,
+      g.eCardCode,
+      `"${(g.notes || '').replace(/"/g, '""')}"`,
+      g.submittedAt,
+    ]);
+
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', `annett_and_soren_wedding_rsvps_${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  // Filtered lists
+  const filteredGuests = guests.filter((g) => {
+    const matchesSearch =
+      g.fullName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      g.phoneNumber.includes(searchQuery);
+
+    const matchesAttendance =
+      attendanceFilter === 'all' ||
+      (attendanceFilter === 'yes' && g.willAttend === 'yes') ||
+      (attendanceFilter === 'no' && g.willAttend === 'no');
+
+    return matchesSearch && matchesAttendance;
+  });
+
+  // Aggregate stats
+  const totalRsvps = guests.length;
+  const totalAttending = guests.filter((g) => g.willAttend === 'yes').length;
+  const totalDeclined = guests.filter((g) => g.willAttend === 'no').length;
 
   return (
     <>
-      <section
-        className="relative py-20 bg-[#FAF7F2] text-stone-900 border-t border-[#C9A227]/30"
-        id="rsvp-section"
-      >
-        {/* Background Gold Ambient Glow */}
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,_var(--tw-gradient-stops))] from-amber-200/20 via-transparent to-transparent pointer-events-none" />
+      {/* Floating admin entry trigger in page footer */}
+      <div className="py-10 bg-stone-900 flex justify-center border-t border-stone-800 text-stone-100 font-sans text-xs select-none">
+        <div className="flex flex-col items-center gap-2">
+          <p className="text-stone-400">© 2026 Annett &amp; Søren. All rights reserved.</p>
+          <button
+            onClick={() => setIsOpen(true)}
+            className="text-stone-200 hover:text-white font-medium transition-all flex items-center gap-2 cursor-pointer text-[11px] bg-stone-800 hover:bg-stone-700 px-4 py-2 rounded-full border border-stone-700 shadow-md active:scale-95"
+            title="Couple Admin Portal"
+          >
+            <Shield className="w-3.5 h-3.5 text-amber-400" />
+            <span>Couple Admin Portal</span>
+            {isAuthenticated ? (
+              <span className="text-[9px] bg-emerald-950/80 text-emerald-300 border border-emerald-800/40 px-1.5 py-0.5 rounded-full font-mono text-[8px] font-bold tracking-wider uppercase flex items-center gap-1">
+                <Unlock className="w-2.5 h-2.5" /> Unlocked
+              </span>
+            ) : (
+              <span className="text-[9px] bg-amber-950/80 text-amber-300 border border-amber-800/40 px-1.5 py-0.5 rounded-full font-mono text-[8px] font-bold tracking-wider uppercase flex items-center gap-1">
+                <Lock className="w-2.5 h-2.5" /> Protected
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
 
-        <div className="container mx-auto px-4 max-w-3xl relative z-10">
-          {/* Section Header */}
-          <div className="text-center mb-10">
-            <span className="text-[#14532D] text-xs font-bold tracking-widest uppercase font-sans flex items-center justify-center gap-1.5 mb-2">
-              <Mail className="w-4 h-4 text-[#C9A227]" />
-              <span>RSVP</span>
-            </span>
-            <h2 className="text-3xl md:text-5xl font-serif text-[#14532D] font-bold mb-3">
-              Confirm Attendance
-            </h2>
-            <div className="w-24 h-0.5 bg-gradient-to-r from-transparent via-[#C9A227] to-transparent mx-auto mb-3" />
-            <div className="inline-flex items-center gap-2 px-3.5 py-1 bg-[#14532D]/10 border border-[#14532D]/30 rounded-full text-[#14532D] text-xs font-sans font-bold uppercase tracking-wider shadow-xs mb-2">
-              <Calendar className="w-3.5 h-3.5 text-[#C9A227]" />
-              <span>Deadline to RSVP: 1st Dec 2026</span>
-            </div>
-            <p className="text-stone-700 text-sm md:text-base mt-2 max-w-lg mx-auto italic font-serif">
-              Kindly confirm your attendance on or before <strong>1st December 2026</strong> to receive your personalized entrance gate access pass.
-            </p>
-          </div>
-
-          <AnimatePresence mode="wait">
-            {RSVP_TEMPORARILY_UNAVAILABLE ? (
-              <motion.div
-                key="rsvp-temporarily-unavailable"
-                initial={{ opacity: 0, y: 12 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.35 }}
-                role="status"
-                aria-live="polite"
-                className="bg-white border-2 border-[#C9A227]/70 p-6 md:p-10 rounded-3xl shadow-xl text-center text-stone-900 relative overflow-hidden max-w-2xl mx-auto"
+      {/* Full screen modal wrapper */}
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-stone-950/75 backdrop-blur-md flex items-start md:items-center justify-center p-2 sm:p-4 overflow-y-auto"
+          >
+            {/* PASSCODE BARRIER SCREEN */}
+            {!isAuthenticated ? (
+              <motion.div 
+                initial={{ scale: 0.95, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                exit={{ scale: 0.95, opacity: 0 }}
+                className="bg-white border border-stone-200 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden relative p-8 my-8 text-stone-900"
               >
-                <div className="absolute top-0 inset-x-0 h-2 bg-gradient-to-r from-[#14532D] via-[#C9A227] to-[#D9CAAE]" />
-                <div className="w-14 h-14 bg-amber-50 border border-[#C9A227]/60 text-[#855802] rounded-full flex items-center justify-center mx-auto mb-4 mt-2">
-                  <Clock className="w-7 h-7" />
-                </div>
-                <p className="text-[10px] uppercase font-sans font-bold tracking-[0.25em] text-[#855802] mb-2">Temporary Maintenance</p>
-                <h3 className="font-serif text-2xl md:text-3xl font-semibold text-[#14532D] mb-4">RSVP Is Temporarily Unavailable</h3>
-                <div className="w-16 h-px bg-[#C9A227]/50 mx-auto mb-5" />
-                <p className="text-sm md:text-base leading-relaxed text-stone-700 max-w-lg mx-auto">
-                  We are carrying out a short maintenance update to our RSVP system. Please check back shortly. We will reopen RSVPs once maintenance and data checks are complete.
-                </p>
-                <p className="text-sm text-stone-600 mt-3 font-serif italic">Thank you for your patience and understanding.</p>
-              </motion.div>
-            ) : submittedGuest ? (
-              /* WARM & ELEGANT RSVP SUCCESS EXPERIENCE WITH PERSONALIZED ENTRANCE PASS */
-              <motion.div
-                key="rsvp-submitted-success"
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                transition={{ duration: 0.6, ease: 'easeOut' }}
-                className="bg-white border-2 border-[#C9A227]/70 p-6 md:p-10 rounded-3xl shadow-2xl text-center text-stone-900 relative overflow-hidden max-w-2xl mx-auto"
+                {/* Close Button */}
+              <button
+                  onClick={() => setIsOpen(false)}
+                  className="absolute top-5 right-5 p-2 hover:bg-stone-100 rounded-full text-stone-400 hover:text-stone-700 transition-colors cursor-pointer"
+                  title="Close"
               >
-                {/* Decorative Top Accent Bar */}
-                <div className="absolute top-0 inset-x-0 h-2 bg-gradient-to-r from-[#14532D] via-[#C9A227] to-[#D9CAAE]" />
+                <X className="w-5 h-5" />
+              </button>
 
-                {/* Subtle Monogram Crest */}
-                <div className="mb-3">
-                  <Crest size="sm" animated={false} />
+              <div className="flex flex-col items-center text-center">
+                <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#14532D]/15 to-[#C9A227]/20 border border-[#C9A227]/40 flex items-center justify-center text-[#14532D] mb-4 shadow-sm">
+                  <Key className="w-8 h-8 text-[#14532D]" />
                 </div>
 
-                <div className="w-12 h-12 bg-[#14532D]/10 border border-[#14532D]/30 text-[#14532D] rounded-full flex items-center justify-center mx-auto mb-3 shadow-sm">
-                  <CheckCircle2 className="w-6 h-6" />
-                </div>
+                <span className="text-[10px] uppercase font-sans font-bold tracking-widest text-[#C9A227] bg-[#C9A227]/10 px-3 py-1 rounded-full mb-2">
+                  Private Couple Access
+                </span>
 
-                <p className="text-[10px] uppercase font-sans font-bold tracking-[0.25em] text-[#855802] mb-1">
-                  {wasRecovered ? 'Existing RSVP Found' : 'Confirmation Received'}
-                </p>
-
-                <h3 className="font-serif text-2xl md:text-3xl font-semibold text-[#14532D] mb-4">
-                  {wasRecovered ? 'YOUR E-CARD IS READY AGAIN' : 'RSVP SUBMITTED SUCCESSFULLY'}
+                <h3 className="font-serif text-2xl text-stone-900 font-bold mb-1">
+                  Couple Admin Portal
                 </h3>
+                <p className="text-xs text-stone-600 font-sans max-w-xs leading-relaxed mb-6">
+                  Enter the secret passcode to access guest RSVPs, responses, and attendance records.
+                </p>
 
-                <div className="w-16 h-px bg-[#C9A227]/50 mx-auto mb-6" />
-
-                {submittedGuest.willAttend === 'yes' ? (
-                  <div className="space-y-4">
-                    <p className="text-base md:text-lg text-stone-800 font-serif">
-                      {wasRecovered ? (<>Welcome back, <span className="font-bold text-[#14532D]">{submittedGuest.fullName}</span>. We found your original RSVP and restored your e-card for download.</>) : (<>Thank you dearly, <span className="font-bold text-[#14532D]">{submittedGuest.fullName}</span>! We look forward to celebrating this glorious day with you.</>)}
-                    </p>
-
-                    {/* PERSONALIZED GATE ENTRANCE PASS CARD */}
-                    <div ref={passCardRef} className="bg-gradient-to-br from-[#FAF6F0] via-white to-[#F5EFEB] border-2 border-[#C9A227] rounded-2xl p-5 md:p-6 shadow-md text-left relative overflow-hidden">
-                      <div className="flex items-center justify-between pb-3 border-b border-[#C9A227]/30 mb-4">
-                        <div className="flex items-center gap-2 text-[#14532D] font-serif font-bold text-base md:text-lg">
-                          <KeyRound className="w-5 h-5 text-[#855802]" />
-                          <span>Personalized Gate Entrance Pass</span>
-                        </div>
-                        <span className="text-[9px] font-sans font-extrabold uppercase px-2.5 py-0.5 rounded-full bg-[#14532D]/10 text-[#14532D] border border-[#14532D]/30">
-                          Verified Guest
-                        </span>
-                      </div>
-
-                      <div className="space-y-3">
-                        <div>
-                          <span className="text-[10px] uppercase tracking-wider font-sans font-bold text-stone-500 block">
-                            Guest Name
-                          </span>
-                          <span className="font-serif text-lg font-bold text-stone-900">
-                            {submittedGuest.fullName}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                          <div>
-                            <span className="text-[10px] uppercase tracking-wider font-sans font-bold text-stone-500 block flex items-center gap-1">
-                              <Calendar className="w-3 h-3 text-[#14532D]" /> Date &amp; Time
-                            </span>
-                            <span className="font-sans font-medium text-stone-800">
-                              Saturday, Dec 19, 2026 • 9:00 AM
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[10px] uppercase tracking-wider font-sans font-bold text-stone-500 block flex items-center gap-1">
-                              <MapPin className="w-3 h-3 text-[#14532D]" /> Venue
-                            </span>
-                            <span className="font-sans font-medium text-stone-800">
-                              Infinite Green Gardens, Nakuru
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* UNIQUE, SERVER-ISSUED QR PASS */}
-                        {submittedGuest.qrToken && (
-                          <div className="mt-4 flex flex-col items-center gap-3 rounded-xl border border-[#C9A227]/60 bg-white p-4 text-center">
-                            <QRCodeSVG value={submittedGuest.qrToken} size={184} level="H" includeMargin />
-                            <p className="text-xs font-bold uppercase tracking-widest text-[#14532D]">Personal one-time entry QR</p>
-                            <p className="max-w-xs text-[11px] text-stone-600">Present this QR at the entrance. It can grant access only once.</p>
-                          </div>
-                        )}
-
-                        {/* ACCESS CODE DISPLAY BOX */}
-                        <div className="mt-4 p-4 bg-white border border-[#C9A227]/60 rounded-xl flex flex-col sm:flex-row items-center justify-between gap-3 shadow-inner">
-                          <div>
-                            <span className="text-[10px] uppercase tracking-widest font-sans font-bold text-[#855802] block">
-                              Gate Entrance Code
-                            </span>
-                            <span className="text-2xl font-mono font-bold tracking-widest text-[#14532D]">
-                              {submittedGuest.eCardCode}
-                            </span>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleCopyCode(submittedGuest.eCardCode)}
-                            className="px-4 py-2 bg-[#14532D] hover:bg-[#0A3F24] text-white rounded-xl text-xs font-sans font-bold uppercase tracking-wider flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
-                          >
-                            {codeCopied ? <Check className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4 text-[#F5D77F]" />}
-                            <span>{codeCopied ? 'Code Copied!' : 'Copy Code'}</span>
-                          </button>
-                        </div>
-
-                        <div className="pt-2 text-[11px] text-stone-600 font-sans flex items-start gap-1.5">
-                          <ShieldCheck className="w-4 h-4 text-[#14532D] shrink-0 mt-0.5" />
-                          <span>
-                            <strong>Gate Security Note:</strong> Please present this QR code or quote your gate code to security at the gate of Infinite Green Gardens. This entrance code is personal and non-transferable.
-                          </span>
-                        </div>
-                      </div>
+                {/* Passcode Form */}
+                <form onSubmit={handleUnlock} className="w-full space-y-4">
+                  <div className="relative">
+                    <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-stone-400">
+                      <Lock className="w-4 h-4" />
                     </div>
-                  </div>
-                ) : (
-                  <div className="space-y-3 font-serif">
-                    <p className="text-lg text-stone-800">
-                      Thank you for letting us know, <span className="font-semibold text-[#14532D]">{submittedGuest.fullName}</span>.
-                    </p>
-                    <p className="text-lg text-stone-700 italic">
-                      We truly appreciate your response and will miss having you with us in person.
-                    </p>
-                  </div>
-                )}
-
-                {submittedGuest.willAttend === 'yes' && (
-                  <div className="mt-6 flex flex-col items-center gap-2">
+                    <input
+                      type={showPasscode ? 'text' : 'password'}
+                      value={passcode}
+                      onChange={(e) => {
+                        setPasscode(e.target.value);
+                        if (authError) setAuthError('');
+                      }}
+                      placeholder="Enter admin passcode"
+                      autoFocus
+                      className="w-full bg-stone-50 border border-stone-300 focus:border-[#14532D] focus:ring-2 focus:ring-[#14532D]/15 rounded-xl pl-10 pr-11 py-3 text-sm text-stone-900 placeholder:text-stone-400 outline-none transition-all font-mono tracking-wider"
+                    />
                     <button
                       type="button"
-                      onClick={handleDownloadPass}
-                      disabled={downloadingCard}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#14532D] px-5 py-3 text-sm font-sans font-bold uppercase tracking-wider text-white shadow-md transition-colors hover:bg-[#0A3F24] disabled:cursor-wait disabled:opacity-70"
+                      onClick={() => setShowPasscode(!showPasscode)}
+                      className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-stone-400 hover:text-stone-700 cursor-pointer"
+                      title={showPasscode ? 'Hide passcode' : 'Show passcode'}
                     >
-                      <Download className="h-4 w-4 text-[#F5D77F]" />
-                      <span>{downloadingCard ? 'Preparing Download…' : 'Download E-card'}</span>
+                      {showPasscode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
-                    {downloadError && <p role="alert" className="text-xs text-rose-700">{downloadError}</p>}
-                    <p className="max-w-md text-center text-xs text-stone-500">Save your personal entrance pass as an image and present it at the venue.</p>
-                  </div>
-                )}
-
-                <div className="mt-8 pt-6 border-t border-stone-200 flex flex-col items-center gap-4">
-                  <p className="text-xs text-stone-500 font-sans italic">
-                    Annett Koskei &amp; Søren Kolind • Saturday, December 19, 2026
-                  </p>
-                </div>
-              </motion.div>
-            ) : (
-              /* CLEAN, SIMPLE RSVP FORM */
-              <motion.div
-                key="rsvp-input-form"
-                initial={{ opacity: 0, scale: 0.98 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0 }}
-                className="bg-white border-2 border-[#C9A227]/60 p-6 md:p-10 rounded-3xl shadow-xl relative text-stone-900 max-w-2xl mx-auto"
-              >
-                <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-[#14532D] via-[#C9A227] to-[#D9CAAE]" />
-
-                <div className="flex items-center justify-between mb-6 pb-4 border-b border-stone-200">
-                  <h3 className="font-serif text-xl text-[#14532D] flex items-center gap-2 font-bold">
-                    <Heart className="w-5 h-5 text-[#C9A227] fill-[#C9A227]/20" />
-                    <span>RSVP Response Form</span>
-                  </h3>
-                  {isFirebaseConfigured ? (
-                    <span className="flex items-center gap-1.5 text-[9px] text-[#14532D] bg-[#14532D]/10 border border-[#14532D]/30 px-2.5 py-0.5 rounded-full font-sans font-bold uppercase tracking-wider shadow-xs">
-                      <span className="w-1.5 h-1.5 bg-[#14532D] rounded-full animate-pulse" />
-                      <span>Cloud Synced</span>
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1.5 text-[9px] text-stone-500 bg-stone-100 border border-stone-200 px-2.5 py-0.5 rounded-full font-sans font-semibold uppercase tracking-wider">
-                      <span className="w-1.5 h-1.5 bg-[#C9A227] rounded-full" />
-                      <span>Ready</span>
-                    </span>
-                  )}
-                </div>
-
-                {/* Important Advisory Banner: Adults-Only & Gate Code Notice & RSVP Deadline */}
-                <div className="bg-gradient-to-r from-[#14532D]/10 via-[#F5D77F]/15 to-[#D9CAAE]/30 border border-[#C9A227]/60 rounded-2xl p-4 mb-6 shadow-xs text-stone-900 font-sans leading-relaxed space-y-2.5">
-                  <div className="flex items-start gap-2.5">
-                    <Calendar className="w-4 h-4 text-[#C9A227] shrink-0 mt-0.5" />
-                    <p className="text-xs text-stone-800 leading-snug">
-                      <strong>RSVP Deadline:</strong> 1st December 2026. Please confirm attendance by this date to finalize seating and catering arrangements.
-                    </p>
-                  </div>
-                  <div className="flex items-start gap-2.5">
-                    <Baby className="w-4 h-4 text-[#14532D] shrink-0 mt-0.5" />
-                    <p className="text-xs text-stone-800 leading-snug">
-                      <strong>Children Protocol:</strong> No children allowed.
-                    </p>
-                  </div>
-                  <div className="flex items-start gap-2.5">
-                    <KeyRound className="w-4 h-4 text-[#855802] shrink-0 mt-0.5" />
-                    <p className="text-xs text-stone-800 leading-snug">
-                      <strong>Personalized Entrance Code:</strong> This invitation is personal and non-transferable (do not share this link). Upon confirming your RSVP, you will receive your unique gate entrance code.
-                    </p>
-                  </div>
-                </div>
-
-                <form onSubmit={handleRsvpSubmit} className="space-y-5" id="rsvp-wedding-form">
-                  {/* Full Name input */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs uppercase tracking-widest text-stone-700 font-sans font-bold flex items-center gap-1.5">
-                      <User className="w-3.5 h-3.5 text-[#14532D]" />
-                      <span>Full Name</span>
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      placeholder="e.g. Jane Doe"
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      className="w-full bg-white border border-stone-300 focus:border-[#14532D] focus:ring-2 focus:ring-[#14532D]/20 rounded-xl px-4 py-3 text-sm text-stone-900 outline-none transition-all font-sans"
-                    />
                   </div>
 
-                  {/* Phone Number input */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs uppercase tracking-widest text-stone-700 font-sans font-bold flex items-center gap-1.5">
-                      <Phone className="w-3.5 h-3.5 text-[#14532D]" />
-                      <span>Phone Number</span>
-                    </label>
-                    <input
-                      type="tel"
-                      required
-                      placeholder="e.g. +254 700 000 000"
-                      value={phoneNumber}
-                      onChange={(e) => setPhoneNumber(e.target.value)}
-                      className="w-full bg-white border border-stone-300 focus:border-[#14532D] focus:ring-2 focus:ring-[#14532D]/20 rounded-xl px-4 py-3 text-sm text-stone-900 outline-none transition-all font-sans"
-                    />
-                  </div>
-
-                  {/* Will Attend toggle buttons */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs uppercase tracking-widest text-stone-700 font-sans font-bold block">
-                      Will you attend?
-                    </label>
-                    <div className="grid grid-cols-2 gap-3">
-                      <button
-                        type="button"
-                        onClick={() => setWillAttend('yes')}
-                        className={`py-3.5 text-xs uppercase tracking-wider font-sans font-bold border rounded-2xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                          willAttend === 'yes'
-                            ? 'bg-[#14532D] border-[#14532D] text-white shadow-md'
-                            : 'bg-white border-stone-300 text-stone-700 hover:text-stone-900'
-                        }`}
-                      >
-                        <Check className="w-4 h-4 shrink-0" />
-                        <span>Yes, attending</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setWillAttend('no')}
-                        className={`py-3.5 text-xs uppercase tracking-wider font-sans font-bold border rounded-2xl flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                          willAttend === 'no'
-                            ? 'bg-rose-50 border-rose-300 text-rose-700 shadow-xs'
-                            : 'bg-white border-stone-300 text-stone-700 hover:text-stone-900'
-                        }`}
-                      >
-                        <AlertCircle className="w-4 h-4 shrink-0" />
-                        <span>Unable to attend</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Custom Notes / Wishes */}
-                  <div className="space-y-1.5">
-                    <label className="text-xs uppercase tracking-widest text-stone-700 font-sans font-bold flex items-center gap-1.5">
-                      <MessageSquare className="w-3.5 h-3.5 text-[#B8860B]" />
-                      <span>
-                        Wishes for Annett &amp; Søren / Special Notes{' '}
-                        <span className="text-[10px] text-stone-400 font-normal">(Optional)</span>
-                      </span>
-                    </label>
-                    <textarea
-                      placeholder="Leave a heartfelt message or blessing for Annett & Søren..."
-                      value={notes}
-                      onChange={(e) => setNotes(e.target.value)}
-                      rows={3}
-                      className="w-full bg-white border border-stone-300 focus:border-[#14532D] focus:ring-2 focus:ring-[#14532D]/20 rounded-xl px-4 py-3 text-sm text-stone-900 outline-none transition-all resize-none font-sans"
-                    />
-                  </div>
-
-                  {/* Errors display */}
-                  {errorMessage && (
-                    <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-2.5 text-xs text-rose-700">
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                      <span>{errorMessage}</span>
+                  {/* Error display */}
+                  {authError && (
+                    <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs px-3.5 py-2.5 rounded-xl flex items-center gap-2 text-left">
+                      <AlertCircle className="w-4 h-4 shrink-0 text-rose-600" />
+                      <span>{authError}</span>
                     </div>
                   )}
 
-                  {/* Submit button */}
+                  {/* Submit Button */}
                   <button
                     type="submit"
-                    disabled={loading}
-                    className="w-full py-4 bg-gradient-to-r from-[#14532D] via-[#104424] to-[#0A3F24] hover:brightness-110 active:scale-98 disabled:opacity-50 text-white font-sans font-bold text-xs uppercase tracking-widest rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer shadow-lg border border-[#C9A227]/40 mt-2"
+                    disabled={isVerifying || !passcode.trim()}
+                    className="w-full bg-gradient-to-r from-[#14532D] to-[#1e6f3d] hover:from-[#114525] hover:to-[#175b32] text-white py-3 rounded-xl font-sans font-bold text-sm shadow-md hover:shadow-lg transition-all active:scale-[0.99] cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
                   >
-                    {loading ? (
-                      <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    {isVerifying ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Verifying Passcode...</span>
+                      </>
                     ) : (
                       <>
-                        <Sparkles className="w-4 h-4 text-[#F5D77F]" />
-                        <span>Confirm RSVP &amp; Get Gate Code</span>
+                        <Unlock className="w-4 h-4 text-amber-300" />
+                        <span>Unlock Portal</span>
                       </>
                     )}
                   </button>
                 </form>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </section>
+              </div>
+            </motion.div>
+          ) : ( 
+            /* AUTHENTICATED DASHBOARD PANEL */
+            <div className="bg-white border border-stone-200 rounded-3xl w-full max-w-4xl shadow-2xl overflow-y-auto relative flex flex-col my-2 sm:my-8 max-h-[96dvh] md:max-h-[90vh]">
+              {/* Header */}
+              <div className="border-b border-stone-100 p-6 flex items-center justify-between bg-[#FCFAF7]">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-full bg-emerald-50 border border-emerald-200 flex items-center justify-center text-emerald-700">
+                    <Shield className="w-5 h-5 text-[#14532D]" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-serif text-xl text-stone-900 font-medium">Guest RSVP Dashboard</h3>
+                      {isFirebaseConfigured ? (
+                        <span className="flex items-center gap-1 text-[8px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded font-sans font-bold uppercase tracking-wider">
+                          Cloud Live
+                        </span>
+                      ) : (
+                        <span className="flex items-center gap-1 text-[8px] text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded font-sans font-bold uppercase tracking-wider">
+                          Sandbox
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-stone-500 font-sans">Annett &amp; Søren Wedding RSVP Database</p>
+                  </div>
+                </div>
+                
+                {/* Lock Portal & Close */}
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleLockPortal}
+                    className="px-3 py-1.5 bg-stone-100 hover:bg-rose-50 text-stone-600 hover:text-rose-700 border border-stone-200 hover:border-rose-200 rounded-xl text-xs font-sans font-medium transition-all flex items-center gap-1.5 cursor-pointer"
+                    title="Lock portal and require passcode again"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Lock Portal</span>
+                  </button>
+                  <button
+                    onClick={() => setIsOpen(false)}
+                    className="p-2 hover:bg-stone-100 rounded-full text-stone-400 hover:text-stone-700 transition-colors cursor-pointer"
+                    title="Close"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
 
-      {/* Floating RSVP Button */}
-      <AnimatePresence>
-        {showFloatingBtn && !RSVP_TEMPORARILY_UNAVAILABLE && (
-          <motion.div
-            initial={{ opacity: 0, y: 30, scale: 0.95 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 20, scale: 0.95 }}
-            transition={{ duration: 0.3 }}
-            className="fixed bottom-6 right-6 z-50 pointer-events-auto"
-            id="floating-rsvp-button-wrapper"
-          >
-            <button
-              onClick={scrollToRsvp}
-              className="flex items-center gap-2 px-6 py-3.5 bg-gradient-to-r from-[#C9A227] via-[#F5D77F] to-[#B8860B] hover:brightness-110 text-[#2E2002] font-sans font-extrabold text-xs uppercase tracking-wider rounded-full shadow-2xl active:scale-95 transition-all cursor-pointer border border-[#FFF2C6]"
-            >
-              <Sparkles className="w-4 h-4 text-[#2E2002]" />
-              <span>RSVP NOW</span>
-            </button>
-          </motion.div>
+              {/* Dashboard Panel Content */}
+              <div className="p-6 overflow-y-auto space-y-6 flex-1 flex flex-col">
+                {/* Authorized live QR scanner and one-time entry validation */}
+                <CheckInScanner adminToken={adminToken} />
+
+                {/* Dashboard stats cards */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  {/* Stat 1 */}
+                  <div className="bg-[#FCFAF7] border border-stone-200 p-4 rounded-2xl flex items-center gap-3 shadow-xs">
+                    <div className="w-10 h-10 rounded-xl bg-[#14532D]/10 text-[#14532D] flex items-center justify-center shrink-0">
+                      <Users className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-stone-500 uppercase font-sans font-bold">Total RSVPs</p>
+                      <p className="text-xl font-semibold font-serif text-stone-900">{totalRsvps}</p>
+                    </div>
+                  </div>
+
+                  {/* Stat 2 */}
+                  <div className="bg-[#FCFAF7] border border-stone-200 p-4 rounded-2xl flex items-center gap-3 shadow-xs">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                      <CheckCircle className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-stone-500 uppercase font-sans font-bold">Attending</p>
+                      <p className="text-xl font-semibold font-serif text-stone-900">{totalAttending}</p>
+                    </div>
+                  </div>
+
+                  {/* Stat 3 */}
+                  <div className="bg-[#FCFAF7] border border-stone-200 p-4 rounded-2xl flex items-center gap-3 shadow-xs">
+                    <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
+                      <X className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-stone-500 uppercase font-sans font-bold">Declined</p>
+                      <p className="text-xl font-semibold font-serif text-stone-900">{totalDeclined}</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter and Action Header */}
+                <div className="flex flex-col md:flex-row items-center justify-between gap-4 pt-2">
+                  {/* Search and Filters */}
+                  <div className="flex flex-wrap items-center gap-3 w-full md:w-auto flex-1">
+                    {/* Search Bar */}
+                    <div className="relative flex-1 max-w-sm min-w-[200px]">
+                      <Search className="absolute left-3.5 top-3 w-4 h-4 text-stone-400" />
+                      <input
+                        type="text"
+                        placeholder="Search guest by name or phone..."
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        className="w-full bg-stone-50 border border-stone-200 focus:border-[#14532D] rounded-xl pl-10 pr-4 py-2 text-xs text-stone-800 outline-none transition-colors"
+                      />
+                    </div>
+
+                    {/* Filter Pills */}
+                    <div className="inline-flex bg-stone-50 border border-stone-200 rounded-lg p-1 text-xs">
+                      <button
+                        onClick={() => setAttendanceFilter('all')}
+                        className={`px-3 py-1.5 rounded-md font-medium transition-all cursor-pointer ${
+                          attendanceFilter === 'all' ? 'bg-[#14532D] text-white font-bold' : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        All
+                      </button>
+                      <button
+                        onClick={() => setAttendanceFilter('yes')}
+                        className={`px-3 py-1.5 rounded-md font-medium transition-all cursor-pointer ${
+                          attendanceFilter === 'yes' ? 'bg-[#14532D] text-white font-bold' : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        Attending
+                      </button>
+                      <button
+                        onClick={() => setAttendanceFilter('no')}
+                        className={`px-3 py-1.5 rounded-md font-medium transition-all cursor-pointer ${
+                          attendanceFilter === 'no' ? 'bg-[#14532D] text-white font-bold' : 'text-stone-600 hover:text-stone-900'
+                        }`}
+                      >
+                        Declined
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Action buttons */}
+                  <div className="flex items-center gap-3 w-full md:w-auto justify-end">
+                    <button
+                      onClick={() => loadRsvps()}
+                      disabled={isLoadingData}
+                      className="px-3.5 py-2 bg-white border border-stone-200 hover:bg-stone-50 text-stone-600 hover:text-stone-900 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      title="Reload Database"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isLoadingData ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
+                     
+                    <button
+                      onClick={handleExportCSV}
+                      disabled={guests.length === 0}
+                      className="px-4 py-2 bg-[#14532D] hover:bg-[#0f3d21] text-white font-bold rounded-xl text-xs flex items-center gap-2 cursor-pointer shadow-xs disabled:opacity-50"
+                    >
+                      <FileSpreadsheet className="w-4 h-4 text-amber-300" />
+                      <span>Export CSV</span>
+                    </button>
+                  </div>
+                </div>
+
+                <section className="bg-white border border-stone-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-[#14532D] font-bold text-sm"><Plus className="w-4 h-4" /> Add guest manually</div>
+                  <form onSubmit={handleAddGuest} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input value={newGuestName} onChange={(e) => setNewGuestName(e.target.value)} placeholder="Guest full name" className="border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={100} />
+                    <input value={newGuestPhone} onChange={(e) => setNewGuestPhone(e.target.value)} placeholder="Phone number" className="border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={30} />
+                    <button disabled={isAddingGuest} className="bg-[#14532D] text-white rounded-lg px-4 py-2 text-sm font-bold disabled:opacity-50">{isAddingGuest ? 'Adding…' : 'Add guest & generate e-card'}</button>
+                    <input value={newGuestNotes} onChange={(e) => setNewGuestNotes(e.target.value)} placeholder="Optional notes" className="sm:col-span-3 border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={500} />
+                  </form>
+                  {addGuestError && <p role="alert" className="text-rose-700 text-xs">{addGuestError}</p>}
+                </section>
+
+                {generatedGuest && <section className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2"><p className="text-sm font-bold text-emerald-900">E-card generated for {generatedGuest.fullName}</p><button onClick={() => setGeneratedGuest(null)} className="text-stone-500"><X className="w-4 h-4" /></button></div>
+                  <div ref={ecardRef} className="bg-white border-2 border-[#C9A227] rounded-xl p-6 text-center max-w-sm mx-auto text-stone-900">
+                    <p className="text-[10px] tracking-[0.25em] uppercase text-[#14532D]">Annett & Søren</p>
+                    <h3 className="font-serif text-2xl text-[#14532D] mt-2">Wedding Entrance Pass</h3>
+                    <p className="font-serif text-lg mt-3">{generatedGuest.fullName}</p>
+                    <div className="flex justify-center my-4"><QRCodeSVG value={generatedGuest.qrToken || ''} size={176} level="H" /></div>
+                    <p className="font-mono font-bold tracking-widest text-[#14532D]">{generatedGuest.eCardCode}</p>
+                    <p className="text-[9px] text-stone-500 mt-2">Present this QR code at the entrance. Single-use access.</p>
+                  </div>
+                  <div className="text-center"><button onClick={handleDownloadEcard} className="inline-flex items-center gap-2 bg-[#14532D] text-white rounded-lg px-4 py-2 text-xs font-bold"><Download className="w-4 h-4" /> Download e-card PNG</button></div>
+                </section>}
+
+                {/* Mobile-friendly RSVP cards: every record can be reviewed without horizontal scrolling */}
+                <div className="border border-stone-200 bg-white rounded-2xl overflow-y-auto shadow-inner max-h-[45dvh] sm:max-h-[55vh] min-h-[180px]">
+                  {filteredGuests.length === 0 ? (
+                    <div className="p-8 text-center text-stone-500 text-sm">
+                      {isLoadingData ? 'Loading RSVPs from database...' : 'No guest records found matching the search criteria.'}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-stone-100">
+                      {filteredGuests.map((guest) => (
+                        <article key={guest.id} className="p-4 space-y-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <h4 className="font-serif font-semibold text-stone-900 text-base break-words">{guest.fullName}</h4>
+                              <p className="text-xs text-stone-500 mt-1">{guest.phoneNumber}</p>
+                              <p className="text-[10px] text-stone-400 mt-1">
+                                {new Date(guest.submittedAt).toLocaleString('en-KE', { dateStyle: 'medium', timeStyle: 'short' })}
+                              </p>
+                            </div>
+                            <button
+                              onClick={() => handleDelete(guest.id)}
+                              className="shrink-0 p-2 bg-white hover:bg-rose-50 text-stone-400 hover:text-rose-700 border border-stone-200 rounded-lg"
+                              title="Delete Entry"
+                              aria-label={`Delete RSVP for ${guest.fullName}`}
+                            ><Trash2 className="w-4 h-4" /></button>
+                          </div>
+                          <div className="grid grid-cols-2 gap-3 text-xs">
+                            <div>
+                              <p className="text-stone-400 uppercase tracking-wide text-[10px] mb-1">Attendance</p>
+                              <button
+                                onClick={() => handleToggleAttendance(guest.id)}
+                                className={`px-3 py-1.5 rounded-full font-bold text-[10px] uppercase border ${
+                                  guest.willAttend === 'yes'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : 'bg-stone-100 border-stone-200 text-stone-600'
+                                }`}
+                              >{guest.willAttend === 'yes' ? 'Attending' : 'Declined'}</button>
+                            </div>
+                            <div>
+                              <p className="text-stone-400 uppercase tracking-wide text-[10px] mb-1">E-card code</p>
+                              <p className="font-mono font-bold text-[#14532D] break-all">{guest.eCardCode || '—'}</p>
+                            </div>
+                          </div>
+                          <div>
+                            <p className="text-stone-400 uppercase tracking-wide text-[10px] mb-1">Notes / Wishes</p>
+                            <p className="text-sm text-stone-600 whitespace-pre-wrap break-words">{guest.notes || 'None'}</p>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Desktop table */}
+                <div className="hidden border border-stone-200 bg-white rounded-2xl overflow-hidden flex-1 overflow-x-auto shadow-inner max-h-[400px]">
+                  <table className="w-full text-left text-xs border-collapse min-w-[650px]">
+                    <thead>
+                      <tr className="bg-stone-50 border-b border-stone-200 text-stone-600 font-sans font-bold uppercase tracking-wider">
+                        <th className="p-4">Guest Name</th>
+                        <th className="p-4">Phone Number</th>
+                        <th className="p-4 text-center">Attendance</th>
+                        <th className="p-4 text-center">E-Card Code</th>
+                        <th className="p-4">Notes / Wishes</th>
+                        <th className="p-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredGuests.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="p-10 text-center text-stone-500 font-serif italic text-sm">
+                            {isLoadingData ? 'Loading RSVPs from database...' : 'No guest records found matching the search criteria.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredGuests.map((guest) => (
+                          <tr key={guest.id} className="border-b border-stone-100 hover:bg-stone-50 transition-colors">
+                            <td className="p-4">
+                              <div className="font-serif font-semibold text-stone-900 text-sm">{guest.fullName}</div>
+                              <div className="text-[10px] text-stone-400 font-mono mt-0.5">
+                                {new Date(guest.submittedAt).toLocaleDateString('en-KE', {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit'
+                                })}
+                              </div>
+                            </td>
+                            <td className="p-4 font-mono text-stone-600">{guest.phoneNumber}</td>
+                            <td className="p-4 text-center">
+                              <button
+                                onClick={() => handleToggleAttendance(guest.id)}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-sans font-bold text-[9px] uppercase tracking-wider border cursor-pointer ${
+                                  guest.willAttend === 'yes'
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                    : 'bg-stone-100 border-stone-200 text-stone-600'
+                                }`}
+                                title="Click to toggle status"
+                              >
+                                {guest.willAttend === 'yes' ? 'Attending' : 'Declined'}
+                              </button>
+                            </td>
+                            <td className="p-4 text-center font-mono font-bold text-[#14532D] tracking-wider">
+                              {guest.eCardCode}
+                            </td>
+                            <td className="p-4 text-stone-600 italic max-w-xs truncate" title={guest.notes}>
+                              {guest.notes || <span className="text-stone-300">None</span>}
+                            </td>
+                            <td className="p-4 text-right">
+                              <button
+                                onClick={() => handleDelete(guest.id)}
+                                className="p-2 bg-white hover:bg-rose-50 text-stone-400 hover:text-rose-700 border border-stone-200 hover:border-rose-300 rounded-lg transition-all cursor-pointer"
+                                title="Delete Entry"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Footer Stats summary */}
+                <div className="text-[10px] text-stone-500 text-center font-sans">
+                  Showing {filteredGuests.length} of {guests.length} total registrations. Protected couple administrative portal.
+                </div>
+            </div>
+          </div>
         )}
+        </motion.div>
+      )}
       </AnimatePresence>
     </>
   );
