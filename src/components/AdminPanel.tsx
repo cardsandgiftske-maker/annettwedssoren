@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { QRCodeSVG } from 'qrcode.react';
+import { toPng } from 'html-to-image';
 import { 
   Shield, 
   Key, 
@@ -15,7 +17,9 @@ import {
   CheckCircle, 
   FileSpreadsheet, 
   LogOut,
-  AlertCircle
+  AlertCircle,
+  Plus,
+  Download
 } from 'lucide-react';
 import { RsvpGuest } from '../types';
 import CheckInScanner from './CheckInScanner';
@@ -42,6 +46,13 @@ export default function AdminPanel({ openSignal = 0 }: AdminPanelProps) {
   const [isLoadingData, setIsLoadingData] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [attendanceFilter, setAttendanceFilter] = useState<'all' | 'yes' | 'no'>('all');
+  const [newGuestName, setNewGuestName] = useState('');
+  const [newGuestPhone, setNewGuestPhone] = useState('');
+  const [newGuestNotes, setNewGuestNotes] = useState('');
+  const [isAddingGuest, setIsAddingGuest] = useState(false);
+  const [addGuestError, setAddGuestError] = useState('');
+  const [generatedGuest, setGeneratedGuest] = useState<RsvpGuest | null>(null);
+  const ecardRef = useRef<HTMLDivElement>(null);
 
   // Authentication barrier state
   const [passcode, setPasscode] = useState('');
@@ -114,6 +125,34 @@ export default function AdminPanel({ openSignal = 0 }: AdminPanelProps) {
     setAuthError('');
     sessionStorage.removeItem('wedding_admin_authenticated');
     sessionStorage.removeItem('wedding_admin_token');
+  };
+
+  const handleAddGuest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddGuestError('');
+    if (!newGuestName.trim() || !newGuestPhone.trim()) { setAddGuestError('Enter the guest name and phone number.'); return; }
+    setIsAddingGuest(true);
+    try {
+      const response = await fetch('/api/admin/rsvps', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ fullName: newGuestName.trim(), phoneNumber: newGuestPhone.trim(), willAttend: 'yes', notes: newGuestNotes.trim() }),
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || 'Could not add guest.');
+      setGuests((prev) => [data.rsvp, ...prev]);
+      setGeneratedGuest(data.rsvp);
+      setNewGuestName(''); setNewGuestPhone(''); setNewGuestNotes('');
+    } catch (error: any) { setAddGuestError(error?.message || 'Could not add guest.'); }
+    finally { setIsAddingGuest(false); }
+  };
+
+  const handleDownloadEcard = async () => {
+    if (!ecardRef.current || !generatedGuest) return;
+    const png = await toPng(ecardRef.current, { cacheBust: true, pixelRatio: 2, backgroundColor: '#ffffff' });
+    const link = document.createElement('a');
+    link.download = `Annett-Soren-Ecard-${generatedGuest.fullName.replace(/[^a-z0-9]+/gi, '-')}.png`;
+    link.href = png; link.click();
   };
 
   const handleDelete = async (id: string) => {
@@ -467,6 +506,30 @@ export default function AdminPanel({ openSignal = 0 }: AdminPanelProps) {
                     </button>
                   </div>
                 </div>
+
+                <section className="bg-white border border-stone-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-[#14532D] font-bold text-sm"><Plus className="w-4 h-4" /> Add guest manually</div>
+                  <form onSubmit={handleAddGuest} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <input value={newGuestName} onChange={(e) => setNewGuestName(e.target.value)} placeholder="Guest full name" className="border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={100} />
+                    <input value={newGuestPhone} onChange={(e) => setNewGuestPhone(e.target.value)} placeholder="Phone number" className="border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={30} />
+                    <button disabled={isAddingGuest} className="bg-[#14532D] text-white rounded-lg px-4 py-2 text-sm font-bold disabled:opacity-50">{isAddingGuest ? 'Adding…' : 'Add guest & generate e-card'}</button>
+                    <input value={newGuestNotes} onChange={(e) => setNewGuestNotes(e.target.value)} placeholder="Optional notes" className="sm:col-span-3 border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={500} />
+                  </form>
+                  {addGuestError && <p role="alert" className="text-rose-700 text-xs">{addGuestError}</p>}
+                </section>
+
+                {generatedGuest && <section className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2"><p className="text-sm font-bold text-emerald-900">E-card generated for {generatedGuest.fullName}</p><button onClick={() => setGeneratedGuest(null)} className="text-stone-500"><X className="w-4 h-4" /></button></div>
+                  <div ref={ecardRef} className="bg-white border-2 border-[#C9A227] rounded-xl p-6 text-center max-w-sm mx-auto text-stone-900">
+                    <p className="text-[10px] tracking-[0.25em] uppercase text-[#14532D]">Annett & Søren</p>
+                    <h3 className="font-serif text-2xl text-[#14532D] mt-2">Wedding Entrance Pass</h3>
+                    <p className="font-serif text-lg mt-3">{generatedGuest.fullName}</p>
+                    <div className="flex justify-center my-4"><QRCodeSVG value={generatedGuest.qrToken || ''} size={176} level="H" /></div>
+                    <p className="font-mono font-bold tracking-widest text-[#14532D]">{generatedGuest.eCardCode}</p>
+                    <p className="text-[9px] text-stone-500 mt-2">Present this QR code at the entrance. Single-use access.</p>
+                  </div>
+                  <div className="text-center"><button onClick={handleDownloadEcard} className="inline-flex items-center gap-2 bg-[#14532D] text-white rounded-lg px-4 py-2 text-xs font-bold"><Download className="w-4 h-4" /> Download e-card PNG</button></div>
+                </section>}
 
                 {/* Mobile-friendly RSVP cards: every record can be reviewed without horizontal scrolling */}
                 <div className="border border-stone-200 bg-white rounded-2xl overflow-y-auto shadow-inner max-h-[45dvh] sm:max-h-[55vh] min-h-[180px]">
