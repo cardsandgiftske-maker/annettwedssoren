@@ -222,6 +222,45 @@ app.post('/api/admin/check-in', requireAdmin, async (req, res) => {
   }
 });
 
+app.post('/api/admin/rsvps', requireAdmin, async (req, res) => {
+  try {
+    const fullName = typeof req.body?.fullName === 'string' ? req.body.fullName.trim().replace(/\s+/g, ' ') : '';
+    const phoneNumber = typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber.trim() : '';
+    if (!fullName || fullName.length > 100) return res.status(400).json({ success: false, error: 'Enter a guest name (maximum 100 characters).' });
+    if (phoneNumber.length < 5 || phoneNumber.length > 30) return res.status(400).json({ success: false, error: 'Enter a valid phone number.' });
+    const willAttend = req.body?.willAttend === 'no' ? 'no' : 'yes';
+    const normalizedPhone = normalizePhone(phoneNumber);
+    if (normalizedPhone.length < 7) return res.status(400).json({ success: false, error: 'Enter a valid phone number.' });
+    const db = getDb();
+    const id = `admin-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const eCardCode = `AS-26-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const qrToken = crypto.randomBytes(32).toString('hex');
+    const qrTokenHash = crypto.createHash('sha256').update(qrToken).digest('hex');
+    const guest = {
+      id, fullName, phoneNumber, normalizedPhone, willAttend,
+      adultsCount: willAttend === 'yes' ? 1 : 0, childrenCount: 0,
+      submittedAt: new Date().toISOString(), eCardCode, qrTokenHash,
+      checkInStatus: 'unused', checkedInAt: null,
+      ...(typeof req.body?.notes === 'string' && req.body.notes.trim() ? { notes: req.body.notes.trim().slice(0, 500) } : {}),
+      createdByAdmin: true,
+    };
+    const guestRef = db.collection(COLLECTION_NAME).doc(id);
+    const indexRef = db.collection(PHONE_INDEX_COLLECTION).doc(phoneIndexId(normalizedPhone));
+    await db.runTransaction(async (transaction) => {
+      const indexSnap = await transaction.get(indexRef);
+      if (indexSnap.exists) throw new Error('This phone number is already linked to a guest record.');
+      transaction.create(guestRef, guest);
+      transaction.set(indexRef, { rsvpId: id, normalizedPhone, createdAt: FieldValue.serverTimestamp() });
+    });
+    return res.status(201).json({ success: true, rsvp: { ...guest, qrToken } });
+  } catch (err: any) {
+    const message = err?.message || 'Failed to add guest.';
+    if (message.includes('already linked')) return res.status(409).json({ success: false, error: message });
+    console.error('Admin create guest error:', message);
+    return res.status(500).json({ success: false, error: 'Failed to add guest and generate e-card.' });
+  }
+});
+
 app.get('/api/admin/rsvps', requireAdmin, async (_req, res) => {
   try {
     const snap = await getDb().collection(COLLECTION_NAME).orderBy('submittedAt', 'desc').get();
