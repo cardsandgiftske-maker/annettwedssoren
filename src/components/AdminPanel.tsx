@@ -49,6 +49,8 @@ export default function AdminPanel({ openSignal = 0 }: AdminPanelProps) {
   const [newGuestName, setNewGuestName] = useState('');
   const [newGuestPhone, setNewGuestPhone] = useState('');
   const [newGuestNotes, setNewGuestNotes] = useState('');
+  const [newGuestAttendance, setNewGuestAttendance] = useState<'yes' | 'no'>('yes');
+  const [regeneratingGuestId, setRegeneratingGuestId] = useState<string | null>(null);
   const [isAddingGuest, setIsAddingGuest] = useState(false);
   const [addGuestError, setAddGuestError] = useState('');
   const [generatedGuest, setGeneratedGuest] = useState<RsvpGuest | null>(null);
@@ -136,15 +138,37 @@ export default function AdminPanel({ openSignal = 0 }: AdminPanelProps) {
       const response = await fetch('/api/admin/rsvps', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
-        body: JSON.stringify({ fullName: newGuestName.trim(), phoneNumber: newGuestPhone.trim(), willAttend: 'yes', notes: newGuestNotes.trim() }),
+        body: JSON.stringify({ fullName: newGuestName.trim(), phoneNumber: newGuestPhone.trim(), willAttend: newGuestAttendance, notes: newGuestNotes.trim() }),
       });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.error || 'Could not add guest.');
       setGuests((prev) => [data.rsvp, ...prev]);
       setGeneratedGuest(data.rsvp);
-      setNewGuestName(''); setNewGuestPhone(''); setNewGuestNotes('');
+      setNewGuestName(''); setNewGuestPhone(''); setNewGuestNotes(''); setNewGuestAttendance('yes');
     } catch (error: any) { setAddGuestError(error?.message || 'Could not add guest.'); }
     finally { setIsAddingGuest(false); }
+  };
+
+
+  const handleRegenerateEcard = async (guest: RsvpGuest) => {
+    if (!window.confirm(`Generate a fresh e-card for ${guest.fullName}? Their previous QR code will stop working.`)) return;
+    setRegeneratingGuestId(guest.id);
+    setAddGuestError('');
+    try {
+      const response = await fetch(`/api/admin/rsvps/${encodeURIComponent(guest.id)}/regenerate-ecard`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.error || 'Could not regenerate e-card.');
+      const updatedGuest = data.rsvp as RsvpGuest;
+      setGuests((prev) => prev.map((item) => item.id === guest.id ? { ...item, ...updatedGuest } : item));
+      setGeneratedGuest(updatedGuest);
+    } catch (error: any) {
+      setAddGuestError(error?.message || 'Could not regenerate e-card.');
+    } finally {
+      setRegeneratingGuestId(null);
+    }
   };
 
   const handleDownloadEcard = async () => {
@@ -508,11 +532,16 @@ export default function AdminPanel({ openSignal = 0 }: AdminPanelProps) {
                 </div>
 
                 <section className="bg-white border border-stone-200 rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center gap-2 text-[#14532D] font-bold text-sm"><Plus className="w-4 h-4" /> Add guest manually</div>
+                  <div className="flex items-center gap-2 text-[#14532D] font-bold text-sm"><Plus className="w-4 h-4" /> Record a late RSVP</div>
+                  <p className="text-xs text-stone-500">Use this for guests who missed the public RSVP deadline. Their e-card will be generated immediately.</p>
                   <form onSubmit={handleAddGuest} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <input value={newGuestName} onChange={(e) => setNewGuestName(e.target.value)} placeholder="Guest full name" className="border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={100} />
                     <input value={newGuestPhone} onChange={(e) => setNewGuestPhone(e.target.value)} placeholder="Phone number" className="border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={30} />
-                    <button disabled={isAddingGuest} className="bg-[#14532D] text-white rounded-lg px-4 py-2 text-sm font-bold disabled:opacity-50">{isAddingGuest ? 'Adding…' : 'Add guest & generate e-card'}</button>
+                    <select value={newGuestAttendance} onChange={(e) => setNewGuestAttendance(e.target.value as 'yes' | 'no')} className="border border-stone-200 rounded-lg px-3 py-2 text-sm bg-white">
+                      <option value="yes">Attending</option>
+                      <option value="no">Not attending</option>
+                    </select>
+                    <button disabled={isAddingGuest} className="bg-[#14532D] text-white rounded-lg px-4 py-2 text-sm font-bold disabled:opacity-50">{isAddingGuest ? 'Adding…' : 'Record RSVP & generate e-card'}</button>
                     <input value={newGuestNotes} onChange={(e) => setNewGuestNotes(e.target.value)} placeholder="Optional notes" className="sm:col-span-3 border border-stone-200 rounded-lg px-3 py-2 text-sm" maxLength={500} />
                   </form>
                   {addGuestError && <p role="alert" className="text-rose-700 text-xs">{addGuestError}</p>}
@@ -572,6 +601,16 @@ export default function AdminPanel({ openSignal = 0 }: AdminPanelProps) {
                               <p className="text-stone-400 uppercase tracking-wide text-[10px] mb-1">E-card code</p>
                               <p className="font-mono font-bold text-[#14532D] break-all">{guest.eCardCode || '—'}</p>
                             </div>
+                          </div>
+                          <div className="flex justify-end">
+                            <button
+                              onClick={() => handleRegenerateEcard(guest)}
+                              disabled={regeneratingGuestId === guest.id}
+                              className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-[#14532D]/20 text-[#14532D] hover:bg-emerald-50 text-xs font-bold disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${regeneratingGuestId === guest.id ? 'animate-spin' : ''}`} />
+                              {regeneratingGuestId === guest.id ? 'Generating…' : 'Regenerate e-card'}
+                            </button>
                           </div>
                           <div>
                             <p className="text-stone-400 uppercase tracking-wide text-[10px] mb-1">Notes / Wishes</p>
