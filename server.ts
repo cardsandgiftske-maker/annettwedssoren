@@ -261,6 +261,31 @@ app.post('/api/admin/rsvps', requireAdmin, async (req, res) => {
   }
 });
 
+
+// Admin can reissue an e-cards QR token for an existing RSVP. The previous
+// QR is invalidated; RSVP answers, e-card code, and check-in status are retained.
+app.post('/api/admin/rsvps/:id/regenerate-ecard', requireAdmin, async (req, res) => {
+  try {
+    const id = String(req.params.id || '').trim();
+    if (!id) return res.status(400).json({ success: false, error: 'RSVP ID is required.' });
+    const ref = getDb().collection(COLLECTION_NAME).doc(id);
+    const qrToken = crypto.randomBytes(32).toString('hex');
+    const qrTokenHash = crypto.createHash('sha256').update(qrToken).digest('hex');
+    const snap = await ref.get();
+    if (!snap.exists) return res.status(404).json({ success: false, error: 'RSVP record not found.' });
+    await ref.update({ qrTokenHash, eCardRegeneratedAt: new Date().toISOString() });
+    const updated = snap.data() as Record<string, any>;
+    return res.status(200).json({
+      success: true,
+      message: 'A new e-card QR code has been generated. The previous QR code is no longer valid.',
+      rsvp: { ...publicGuest(updated), qrToken }
+    });
+  } catch (err: any) {
+    console.error('Admin e-card regeneration error:', err?.message || err);
+    return res.status(500).json({ success: false, error: 'Failed to regenerate e-card.' });
+  }
+});
+
 app.get('/api/admin/rsvps', requireAdmin, async (_req, res) => {
   try {
     const snap = await getDb().collection(COLLECTION_NAME).orderBy('submittedAt', 'desc').get();
